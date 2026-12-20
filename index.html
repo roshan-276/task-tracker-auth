@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Task Tracker</title>
+<style>
+  :root{--ink:#1d2623;--bg:#f4f6f5;--card:#fff;--line:#d5dbd7;--accent:#1f6f5c;--bad:#b3261e}
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+  main{max-width:42rem;margin:0 auto;padding:1.25rem}
+  h1{margin:.5rem 0 1rem}
+  .top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem}
+  form,.task{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:1rem;margin-bottom:.75rem}
+  label{display:block;font-weight:600;font-size:.9rem;margin:.6rem 0 .2rem}
+  input,select,textarea{width:100%;font:inherit;padding:.5rem;border:1px solid var(--line);border-radius:6px;background:#fff;color:inherit}
+  .row{display:grid;gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr))}
+  button{font:inherit;font-weight:600;padding:.5rem .9rem;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer}
+  button.plain{background:#fff;color:var(--accent)}
+  button.danger{background:#fff;color:var(--bad);border-color:var(--bad)}
+  .actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.9rem}
+  .msg{min-height:1.4rem;color:var(--bad);font-weight:600;margin:.25rem 0 .5rem}
+  .task h3{margin:0 0 .25rem;font-size:1.05rem;overflow-wrap:anywhere}
+  .task.done h3{text-decoration:line-through;color:#6b7772}
+  .meta{font-size:.85rem;color:#55625d;margin:0 0 .4rem}
+  .task p.notes{margin:.25rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+  .empty{color:#55625d;text-align:center;padding:1.5rem}
+  .link{background:none;border:none;color:var(--accent);text-decoration:underline;padding:0;font-weight:600}
+  :focus-visible{outline:3px solid #f2b134;outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+  <!-- Sign in / create account -->
+  <section id="authView" hidden>
+    <h1>Task Tracker</h1>
+    <form id="authForm" novalidate>
+      <h2 id="authTitle" style="margin:0;font-size:1.1rem">Sign in</h2>
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <div class="actions">
+        <button type="submit" id="authSubmit">Sign in</button>
+        <button type="button" class="link" id="authToggle">Create an account</button>
+      </div>
+    </form>
+    <div class="msg" id="authMsg" role="alert"></div>
+  </section>
+
+  <!-- Tasks -->
+  <section id="appView" hidden>
+    <div class="top">
+      <h1>Your tasks</h1>
+      <div><span id="who"></span> <button class="plain" id="logout">Sign out</button></div>
+    </div>
+
+    <form id="form" novalidate>
+      <h2 id="formTitle" style="margin:0;font-size:1.1rem">Add a task</h2>
+      <label for="title">Title</label>
+      <input id="title" maxlength="100" required>
+      <label for="notes">Notes (optional)</label>
+      <textarea id="notes" rows="2" maxlength="500"></textarea>
+      <div class="row">
+        <div><label for="status">Status</label>
+          <select id="status"><option value="todo">To do</option><option value="doing">Doing</option><option value="done">Done</option></select></div>
+        <div><label for="priority">Priority</label>
+          <select id="priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></div>
+        <div><label for="due">Due date</label><input id="due" type="date"></div>
+      </div>
+      <div class="actions">
+        <button type="submit" id="save">Add task</button>
+        <button type="button" class="plain" id="cancel" hidden>Cancel edit</button>
+      </div>
+    </form>
+    <div class="msg" id="msg" role="alert"></div>
+    <div id="list"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const labels = { todo: "To do", doing: "Doing", done: "Done" };
+let tasks = [];
+let editingId = null;
+let registering = false;
+
+async function api(path, options) {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || "Request failed");
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+// ---- Views ----
+function showAuth() {
+  $("appView").hidden = true;
+  $("authView").hidden = false;
+  tasks = [];
+  resetForm();
+}
+
+async function showApp(user) {
+  $("authView").hidden = true;
+  $("appView").hidden = false;
+  $("who").textContent = user.email;
+  await load();
+}
+
+// ---- Sign in / register ----
+function setMode(isRegister) {
+  registering = isRegister;
+  $("authTitle").textContent = isRegister ? "Create an account" : "Sign in";
+  $("authSubmit").textContent = isRegister ? "Create account" : "Sign in";
+  $("authToggle").textContent = isRegister ? "I already have an account" : "Create an account";
+  $("password").autocomplete = isRegister ? "new-password" : "current-password";
+  $("authMsg").textContent = "";
+}
+$("authToggle").onclick = () => setMode(!registering);
+
+$("authForm").onsubmit = async (e) => {
+  e.preventDefault();
+  $("authMsg").textContent = "";
+  try {
+    const user = await api(registering ? "/api/auth/register" : "/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: $("email").value, password: $("password").value }),
+    });
+    $("password").value = "";
+    await showApp(user);
+  } catch (err) { $("authMsg").textContent = err.message; }
+};
+
+$("logout").onclick = async () => {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch (e) {}
+  showAuth();
+};
+
+// ---- Tasks ----
+function showError(text) { $("msg").textContent = text || ""; }
+
+function handleError(err) {
+  if (err.status === 401) { showAuth(); $("authMsg").textContent = "Your session ended. Please sign in again."; }
+  else showError(err.message);
+}
+
+async function load() {
+  try { tasks = await api("/api/tasks"); render(); }
+  catch (e) { handleError(e); }
+}
+
+function render() {
+  const list = $("list");
+  list.replaceChildren();
+  if (!tasks.length) {
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = "No tasks yet. Add your first one above.";
+    list.append(p);
+    return;
+  }
+  for (const t of tasks) {
+    const card = document.createElement("div");
+    card.className = "task" + (t.status === "done" ? " done" : "");
+    const h = document.createElement("h3");
+    h.textContent = t.title;
+    const meta = document.createElement("p");
+    meta.className = "meta";
+    meta.textContent = `${labels[t.status]} | ${t.priority} priority` + (t.due_date ? ` | due ${t.due_date}` : "");
+    card.append(h, meta);
+    if (t.notes) {
+      const n = document.createElement("p");
+      n.className = "notes";
+      n.textContent = t.notes;
+      card.append(n);
+    }
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const edit = document.createElement("button");
+    edit.className = "plain"; edit.textContent = "Edit"; edit.onclick = () => startEdit(t);
+    const del = document.createElement("button");
+    del.className = "danger"; del.textContent = "Delete"; del.onclick = () => removeTask(t);
+    actions.append(edit, del);
+    card.append(actions);
+    list.append(card);
+  }
+}
+
+function startEdit(t) {
+  editingId = t.id;
+  $("title").value = t.title;
+  $("notes").value = t.notes;
+  $("status").value = t.status;
+  $("priority").value = t.priority;
+  $("due").value = t.due_date || "";
+  $("formTitle").textContent = "Edit task";
+  $("save").textContent = "Save changes";
+  $("cancel").hidden = false;
+  showError("");
+  $("title").focus();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function resetForm() {
+  editingId = null;
+  $("form").reset();
+  $("formTitle").textContent = "Add a task";
+  $("save").textContent = "Add task";
+  $("cancel").hidden = true;
+}
+$("cancel").onclick = () => { resetForm(); showError(""); };
+
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  showError("");
+  const body = {
+    title: $("title").value, notes: $("notes").value, status: $("status").value,
+    priority: $("priority").value, due_date: $("due").value,
+  };
+  try {
+    if (editingId) await api("/api/tasks/" + editingId, { method: "PUT", body: JSON.stringify(body) });
+    else await api("/api/tasks", { method: "POST", body: JSON.stringify(body) });
+    resetForm();
+    await load();
+  } catch (err) { handleError(err); }
+};
+
+async function removeTask(t) {
+  if (!confirm(`Delete "${t.title}"?`)) return;
+  try {
+    await api("/api/tasks/" + t.id, { method: "DELETE" });
+    if (editingId === t.id) resetForm();
+    await load();
+  } catch (err) { handleError(err); }
+}
+
+// ---- Start: am I already signed in? ----
+(async () => {
+  try { await showApp(await api("/api/auth/me")); }
+  catch (e) { showAuth(); }
+})();
+</script>
+</body>
+</html>
